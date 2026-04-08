@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Databricks Apps Auth Demo</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+    <!-- Header -->
+    <header class="header">
+        <div class="header-left">
+            <svg viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M18 0L35.3 10.5V31.5L18 42L0.7 31.5V10.5L18 0Z" fill="#FF3621" transform="scale(0.857)"/>
+                <path d="M15.4 8.5L7.7 13.1V22.2L15.4 26.8L23.1 22.2V13.1L15.4 8.5Z" fill="white" transform="translate(2.6, 0.5)"/>
+            </svg>
+            <span class="header-title">Auth & SSO Demo</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+            <span class="header-badge" id="env-badge">Loading...</span>
+            <button class="btn-refresh" onclick="refreshAll()" title="Refresh all data">&#8635; Refresh</button>
+        </div>
+    </header>
+
+    <div class="container">
+        <!-- Introduction -->
+        <div class="intro">
+            <h2>Databricks Apps Authentication & SSO Demo</h2>
+            <p>
+                This app demonstrates how authentication and user identity work in Databricks Apps.
+                Explore each tab to see different aspects of the auth flow — from SSO headers to
+                JWT tokens, SDK identity lookups, and the difference between Service Principal and
+                On-Behalf-Of authorization.
+            </p>
+        </div>
+
+        <!-- Tabs -->
+        <div class="tabs">
+            <button class="tab active" data-tab="overview">How SSO Works</button>
+            <button class="tab" data-tab="headers">User Headers</button>
+            <button class="tab" data-tab="token">JWT Token</button>
+            <button class="tab" data-tab="sdk">SDK Identity</button>
+            <button class="tab" data-tab="obo">OBO Identity</button>
+            <button class="tab" data-tab="comparison">SP vs OBO</button>
+        </div>
+
+        <!-- Panel: Overview -->
+        <div class="panel active" id="panel-overview">
+            <div class="card">
+                <div class="card-header">
+                    <h3>How Authentication Works in Databricks Apps</h3>
+                </div>
+                <div class="card-body">
+                    <!-- Flow diagram -->
+                    <div class="flow-diagram">
+                        <span class="flow-step">
+                            <span class="flow-box user">&#128100; User Browser</span>
+                        </span>
+                        <span class="flow-arrow">&#8594;</span>
+                        <span class="flow-step">
+                            <span class="flow-box proxy">&#128737; Databricks Proxy</span>
+                        </span>
+                        <span class="flow-arrow">&#8594;</span>
+                        <span class="flow-step">
+                            <span class="flow-box app">&#9881; Your App</span>
+                        </span>
+                    </div>
+
+                    <div class="how-it-works">
+                        <h4>Authentication Flow</h4>
+                        <ol>
+                            <li><strong>User navigates to the app URL</strong> — The app is accessible at <code>https://&lt;app-name&gt;-&lt;id&gt;.&lt;region&gt;.databricksapps.com</code></li>
+                            <li><strong>Databricks SSO kicks in</strong> — If the user is not logged into the workspace, they are redirected to the workspace login page (supports SAML, OAuth, OIDC, etc.)</li>
+                            <li><strong>Proxy injects identity headers</strong> — After authentication, the Databricks Apps proxy adds <code>X-Forwarded-*</code> headers to every request before forwarding to your app</li>
+                            <li><strong>Your app reads the headers</strong> — No auth code needed in your app! Just read the headers to know who the user is</li>
+                        </ol>
+                    </div>
+
+                    <div class="note" style="margin-top:16px">
+                        <strong>Key insight:</strong> Your app never handles login credentials directly.
+                        Databricks acts as an authentication proxy — your app just reads the injected headers.
+                        This is similar to how apps behind an OAuth proxy (like OAuth2 Proxy) or an API gateway work.
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <h3>Two Identity Modes</h3>
+                </div>
+                <div class="card-body">
+                    <div class="comparison">
+                        <div class="comparison-card sp">
+                            <div class="card-header">
+                                <h3><span class="tag tag-sp">Service Principal</span></h3>
+                            </div>
+                            <div class="card-body">
+                                <p style="font-size:13px">The app's own identity. Created automatically when you deploy. Used by the Databricks SDK by default.</p>
+                                <div class="code-block">
+<span class="code-comment"># SDK uses the app's SP credentials</span>
+w = <span class="code-func">WorkspaceClient</span>()
+me = w.current_user.<span class="code-func">me</span>()
+<span class="code-comment"># Returns: Service Principal info</span>
+                                </div>
+                                <p style="font-size:12px;color:var(--db-text-secondary);margin-top:8px">
+                                    Best for: background jobs, shared resources, admin operations
+                                </p>
+                            </div>
+                        </div>
+                        <div class="comparison-card obo">
+                            <div class="card-header">
+                                <h3><span class="tag tag-obo">On-Behalf-Of (OBO)</span></h3>
+                            </div>
+                            <div class="card-body">
+                                <p style="font-size:13px">The logged-in user's identity. Uses the forwarded access token to act as the user.</p>
+                                <div class="code-block">
+<span class="code-comment"># Use the user's forwarded token</span>
+token = request.headers[<span class="code-string">"X-Forwarded-Access-Token"</span>]
+w = <span class="code-func">WorkspaceClient</span>(host=host, token=token)
+me = w.current_user.<span class="code-func">me</span>()
+<span class="code-comment"># Returns: Logged-in user info</span>
+                                </div>
+                                <p style="font-size:12px;color:var(--db-text-secondary);margin-top:8px">
+                                    Best for: user-specific queries, permission enforcement, audit trails
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Environment detection -->
+            <div class="card">
+                <div class="card-header">
+                    <h3>Current Environment</h3>
+                </div>
+                <div class="card-body" id="env-content">
+                    <div class="loading"><div class="spinner"></div><div>Loading...</div></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Panel: Headers -->
+        <div class="panel" id="panel-headers">
+            <div class="card">
+                <div class="card-header">
+                    <h3>X-Forwarded-* Identity Headers</h3>
+                    <span class="tag tag-header">Injected by Proxy</span>
+                </div>
+                <div class="card-body">
+                    <p style="font-size:13px;color:var(--db-text-secondary);margin-bottom:16px">
+                        When your app runs as a Databricks App, the platform proxy injects these headers
+                        into every request. Your app reads them to identify the logged-in user — no
+                        authentication code required on your side.
+                    </p>
+                    <div id="headers-content">
+                        <div class="loading"><div class="spinner"></div><div>Loading...</div></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <h3>Code Example</h3>
+                </div>
+                <div class="card-body">
+                    <div class="code-block"><span class="code-keyword">from</span> fastapi <span class="code-keyword">import</span> Request
+
+<span class="code-keyword">@</span>app.get(<span class="code-string">"/api/whoami"</span>)
+<span class="code-keyword">async def</span> <span class="code-func">whoami</span>(request: Request):
+    <span class="code-keyword">return</span> {
+        <span class="code-string">"email"</span>: request.headers.get(<span class="code-string">"X-Forwarded-Email"</span>),
+        <span class="code-string">"user"</span>: request.headers.get(<span class="code-string">"X-Forwarded-User"</span>),
+        <span class="code-string">"username"</span>: request.headers.get(<span class="code-string">"X-Forwarded-Preferred-Username"</span>),
+        <span class="code-string">"token"</span>: request.headers.get(<span class="code-string">"X-Forwarded-Access-Token"</span>),
+    }</div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <h3>All Request Headers (Raw)</h3>
+                </div>
+                <div class="card-body">
+                    <div class="json-viewer" id="headers-raw">Loading...</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Panel: Token -->
+        <div class="panel" id="panel-token">
+            <div class="card">
+                <div class="card-header">
+                    <h3>JWT Access Token Claims</h3>
+                    <span class="tag tag-obo">From X-Forwarded-Access-Token</span>
+                </div>
+                <div class="card-body">
+                    <p style="font-size:13px;color:var(--db-text-secondary);margin-bottom:16px">
+                        The <code>X-Forwarded-Access-Token</code> is a JWT (JSON Web Token) that contains
+                        claims about the authenticated user. Here we decode it (without verification) to
+                        inspect its contents.
+                    </p>
+                    <div id="token-content">
+                        <div class="loading"><div class="spinner"></div><div>Loading...</div></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <h3>Code Example</h3>
+                </div>
+                <div class="card-body">
+                    <div class="code-block"><span class="code-keyword">from</span> jose <span class="code-keyword">import</span> jwt
+
+<span class="code-keyword">def</span> <span class="code-func">decode_token</span>(token: str):
+    <span class="code-comment"># Decode without verification (inspection only)</span>
+    claims = jwt.<span class="code-func">get_unverified_claims</span>(token)
+    <span class="code-keyword">return</span> claims
+
+<span class="code-comment"># Common claims in the token:</span>
+<span class="code-comment"># - sub: subject (user ID)</span>
+<span class="code-comment"># - email: user's email</span>
+<span class="code-comment"># - exp: expiration timestamp</span>
+<span class="code-comment"># - iss: issuer (Databricks workspace)</span>
+<span class="code-comment"># - aud: audience</span></div>
+                    <div class="note" style="margin-top:12px">
+                        <strong>Security note:</strong> In production, always verify the token signature
+                        before trusting its claims. The unverified decode shown here is for demonstration only.
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Panel: SDK Identity -->
+        <div class="panel" id="panel-sdk">
+            <div class="card">
+                <div class="card-header">
+                    <h3>Databricks SDK — current_user.me()</h3>
+                    <span class="tag tag-sp">Service Principal</span>
+                </div>
+                <div class="card-body">
+                    <p style="font-size:13px;color:var(--db-text-secondary);margin-bottom:16px">
+                        When you call <code>WorkspaceClient().current_user.me()</code>, the SDK authenticates
+                        using the app's Service Principal credentials. This returns the SP identity, not the
+                        logged-in user.
+                    </p>
+                    <div id="sdk-content">
+                        <div class="loading"><div class="spinner"></div><div>Loading...</div></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <h3>Code Example</h3>
+                </div>
+                <div class="card-body">
+                    <div class="code-block"><span class="code-keyword">from</span> databricks.sdk <span class="code-keyword">import</span> WorkspaceClient
+
+<span class="code-comment"># In a deployed app, SDK auto-detects SP credentials</span>
+w = <span class="code-func">WorkspaceClient</span>()
+me = w.current_user.<span class="code-func">me</span>()
+
+print(me.user_name)      <span class="code-comment"># SP application ID</span>
+print(me.display_name)   <span class="code-comment"># SP display name</span>
+print(me.id)             <span class="code-comment"># SP numeric ID</span>
+print(me.groups)         <span class="code-comment"># Groups the SP belongs to</span>
+print(me.entitlements)   <span class="code-comment"># SP entitlements</span></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Panel: OBO Identity -->
+        <div class="panel" id="panel-obo">
+            <div class="card">
+                <div class="card-header">
+                    <h3>On-Behalf-Of (OBO) — User Identity</h3>
+                    <span class="tag tag-obo">Logged-in User</span>
+                </div>
+                <div class="card-body">
+                    <p style="font-size:13px;color:var(--db-text-secondary);margin-bottom:16px">
+                        OBO uses the <code>X-Forwarded-Access-Token</code> to create a WorkspaceClient that
+                        acts as the logged-in user. All API calls made with this client use the user's
+                        permissions and are audited under their identity.
+                    </p>
+                    <div id="obo-content">
+                        <div class="loading"><div class="spinner"></div><div>Loading...</div></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <h3>Code Example</h3>
+                </div>
+                <div class="card-body">
+                    <div class="code-block"><span class="code-keyword">import</span> os
+<span class="code-keyword">from</span> databricks.sdk <span class="code-keyword">import</span> WorkspaceClient
+<span class="code-keyword">from</span> fastapi <span class="code-keyword">import</span> Request
+
+<span class="code-keyword">@</span>app.get(<span class="code-string">"/api/my-data"</span>)
+<span class="code-keyword">async def</span> <span class="code-func">get_my_data</span>(request: Request):
+    <span class="code-comment"># Get the user's forwarded token</span>
+    token = request.headers.get(<span class="code-string">"X-Forwarded-Access-Token"</span>)
+
+    <span class="code-comment"># IMPORTANT: Add https:// to DATABRICKS_HOST</span>
+    host = os.environ.get(<span class="code-string">"DATABRICKS_HOST"</span>, <span class="code-string">""</span>)
+    <span class="code-keyword">if</span> host <span class="code-keyword">and not</span> host.startswith(<span class="code-string">"http"</span>):
+        host = <span class="code-string">f"https://{host}"</span>
+
+    <span class="code-comment"># Create client with user's token</span>
+    w = <span class="code-func">WorkspaceClient</span>(host=host, token=token)
+
+    <span class="code-comment"># All calls now use the user's permissions</span>
+    me = w.current_user.<span class="code-func">me</span>()
+    <span class="code-keyword">return</span> {<span class="code-string">"user"</span>: me.display_name}</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Panel: Comparison -->
+        <div class="panel" id="panel-comparison">
+            <div class="card">
+                <div class="card-header">
+                    <h3>Service Principal vs On-Behalf-Of — Side by Side</h3>
+                </div>
+                <div class="card-body">
+                    <p style="font-size:13px;color:var(--db-text-secondary);margin-bottom:16px">
+                        This panel shows both identities side by side. Notice how the SP identity is the
+                        app's own identity, while OBO reflects the currently logged-in user.
+                    </p>
+                    <div id="comparison-content">
+                        <div class="loading"><div class="spinner"></div><div>Loading...</div></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <h3>When to Use Which?</h3>
+                </div>
+                <div class="card-body">
+                    <table class="headers-table">
+                        <thead>
+                            <tr>
+                                <th>Scenario</th>
+                                <th>Use</th>
+                                <th>Why</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td>Query shared data warehouse</td>
+                                <td><span class="tag tag-sp">SP</span></td>
+                                <td>App-level access to shared resources</td>
+                            </tr>
+                            <tr>
+                                <td>Read user's personal files</td>
+                                <td><span class="tag tag-obo">OBO</span></td>
+                                <td>Enforce user's file permissions</td>
+                            </tr>
+                            <tr>
+                                <td>Background data processing</td>
+                                <td><span class="tag tag-sp">SP</span></td>
+                                <td>No user session available</td>
+                            </tr>
+                            <tr>
+                                <td>Submit a job as the user</td>
+                                <td><span class="tag tag-obo">OBO</span></td>
+                                <td>Audit trail shows user, not app</td>
+                            </tr>
+                            <tr>
+                                <td>List user's clusters</td>
+                                <td><span class="tag tag-obo">OBO</span></td>
+                                <td>Only show what user has access to</td>
+                            </tr>
+                            <tr>
+                                <td>Write to a shared Lakebase DB</td>
+                                <td><span class="tag tag-sp">SP</span></td>
+                                <td>App manages the database schema</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>
