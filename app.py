@@ -61,6 +61,20 @@ async def home(request: Request):
     return templates.TemplateResponse("index.html", {"request": request})
 
 
+def _get_user_from_headers(request: Request) -> dict:
+    """Extract user identity from X-Forwarded-* headers (always available when deployed)."""
+    return {
+        "email": request.headers.get("X-Forwarded-Email"),
+        "user_id": request.headers.get("X-Forwarded-User"),
+        "preferred_username": request.headers.get("X-Forwarded-Preferred-Username"),
+        "ip": request.headers.get("X-Forwarded-For") or request.headers.get("X-Real-Ip"),
+    }
+
+
+def _has_access_token(request: Request) -> bool:
+    return bool(request.headers.get("X-Forwarded-Access-Token"))
+
+
 @app.get("/api/environment")
 async def get_environment():
     """Return environment detection info."""
@@ -139,10 +153,14 @@ async def get_token_claims(request: Request):
     """
     token = request.headers.get("X-Forwarded-Access-Token")
     if not token:
+        header_user = _get_user_from_headers(request)
         return {
             "available": False,
             "message": "No X-Forwarded-Access-Token header found. "
-                       "This header is only available when running as a deployed Databricks App.",
+                       "To enable this, configure user_api_scopes on the app: "
+                       "databricks apps update <app-name> --json '{\"user_api_scopes\": [\"sql\"]}'  "
+                       "Note: user token passthrough must be enabled for your workspace org.",
+            "header_user": header_user,
             "claims": None,
         }
 
@@ -221,68 +239,106 @@ async def get_sdk_user():
 @app.get("/api/obo-user")
 async def get_obo_user(request: Request):
     """
-    Use On-Behalf-Of (OBO) authorization to get the logged-in user's identity.
+    Get the logged-in user's identity.
 
-    This uses the X-Forwarded-Access-Token to make SDK calls AS the logged-in user,
-    rather than as the app's service principal.
+    Strategy:
+    1. If X-Forwarded-Access-Token is available → full OBO via SDK
+    2. Else if X-Forwarded-Email is available → look up user via SP SDK + show header info
+    3. Else → running locally, no user info
     """
+    header_user = _get_user_from_headers(request)
     token = request.headers.get("X-Forwarded-Access-Token")
-    if not token:
-        return {
-            "success": False,
-            "available": False,
-            "message": "No X-Forwarded-Access-Token header. OBO is only available in deployed Databricks Apps.",
-        }
 
-    try:
-        host = os.environ.get("DATABRICKS_HOST", "")
-        if host and not host.startswith("http"):
-            host = f"https://{host}"
+    # --- Path 1: Full OBO with access token ---
+    if token:
+        try:
+            host = os.environ.get("DATABRICKS_HOST", "")
+            if host and not host.startswith("http"):
+                host = f"https://{host}"
+            w = WorkspaceClient(host=host, token=token)
+            me = w.current_user.me()
+            user_info = _build_user_info(me)
+            return {
+                "success": True,
+                "available": True,
+                "method": "obo_token",
+                "identity": user_info,
+                "note": "Full OBO: identity retrieved using the user's forwarded OAuth token.",
+            }
+        except Exception as e:
+            return {"success": False, "available": True, "method": "obo_token",
+                    "error": str(e), "traceback": traceback.format_exc()}
 
-        # Create a WorkspaceClient using the user's token
-        w = WorkspaceClient(host=host, token=token)
-        me = w.current_user.me()
-
+    # --- Path 2: Header-based identity + SP lookup ---
+    if header_user.get("email"):
         user_info = {
-            "id": me.id,
-            "user_name": me.user_name,
-            "display_name": me.display_name,
-            "active": me.active,
+            "user_name": header_user["email"],
+            "display_name": header_user["preferred_username"] or header_user["email"],
+            "identity_type": "User (from headers)",
+            "source_headers": header_user,
         }
-
-        if hasattr(me, "application_id") and me.application_id:
-            user_info["identity_type"] = "Service Principal"
-            user_info["application_id"] = me.application_id
-        else:
-            user_info["identity_type"] = "User"
-
-        if me.emails:
-            user_info["emails"] = [
-                {"value": e.value, "primary": e.primary} for e in me.emails
-            ]
-
-        if me.groups:
-            user_info["groups"] = [g.display for g in me.groups]
-
-        if me.roles:
-            user_info["roles"] = [r.value for r in me.roles]
-
-        if me.entitlements:
-            user_info["entitlements"] = [e.value for e in me.entitlements]
+        # Enrich via SP SDK lookup
+        try:
+            w = get_workspace_client()
+            users = list(w.users.list(filter=f'userName eq "{header_user["email"]}"'))
+            if users:
+                me = users[0]
+                enriched = _build_user_info(me)
+                enriched["source_headers"] = header_user
+                enriched["identity_type"] = "User (SP lookup by email)"
+                return {
+                    "success": True,
+                    "available": True,
+                    "method": "sp_lookup",
+                    "identity": enriched,
+                    "note": "User identity from X-Forwarded-Email header, enriched via "
+                            "SP SDK lookup (w.users.list). Full OBO requires user_api_scopes "
+                            "to be configured on the app.",
+                }
+        except Exception:
+            pass  # Fall through to header-only response
 
         return {
             "success": True,
             "available": True,
+            "method": "headers_only",
             "identity": user_info,
-            "note": "This is the LOGGED-IN USER's identity, retrieved using their forwarded OAuth token (OBO).",
+            "note": "User identity from X-Forwarded-* headers only. Full OBO and SP-based "
+                    "user lookup were not available.",
         }
-    except Exception as e:
-        return {
-            "success": False,
-            "available": True,
-            "error": str(e),
-            "traceback": traceback.format_exc(),
-        }
+
+    # --- Path 3: No user info at all ---
+    return {
+        "success": False,
+        "available": False,
+        "method": "none",
+        "message": "No user identity headers found. This endpoint requires the app to be "
+                   "deployed as a Databricks App.",
+    }
+
+
+def _build_user_info(me) -> dict:
+    """Build a user info dict from an SDK User/ServicePrincipal object."""
+    user_info = {
+        "id": me.id,
+        "user_name": me.user_name,
+        "display_name": me.display_name,
+        "active": me.active,
+    }
+    if hasattr(me, "application_id") and me.application_id:
+        user_info["identity_type"] = "Service Principal"
+        user_info["application_id"] = me.application_id
+    else:
+        user_info["identity_type"] = "User"
+    if me.emails:
+        user_info["emails"] = [{"value": e.value, "primary": e.primary} for e in me.emails]
+    if me.groups:
+        user_info["groups"] = [g.display for g in me.groups]
+    if me.roles:
+        user_info["roles"] = [r.value for r in me.roles]
+    if me.entitlements:
+        user_info["entitlements"] = [e.value for e in me.entitlements]
+    return user_info
 
 
 @app.get("/api/auth-comparison")
@@ -306,7 +362,8 @@ async def auth_comparison(request: Request):
     except Exception as e:
         sp_identity = {"error": str(e)}
 
-    # Get OBO identity
+    # Get user identity (OBO token → SP lookup by email → headers)
+    header_user = _get_user_from_headers(request)
     token = request.headers.get("X-Forwarded-Access-Token")
     if token:
         try:
@@ -318,12 +375,30 @@ async def auth_comparison(request: Request):
             obo_identity = {
                 "user_name": me.user_name,
                 "display_name": me.display_name,
-                "identity_type": "User",
+                "identity_type": "User (OBO token)",
             }
         except Exception as e:
             obo_identity = {"error": str(e)}
+    elif header_user.get("email"):
+        obo_identity = {
+            "user_name": header_user["email"],
+            "display_name": header_user["preferred_username"] or header_user["email"],
+            "identity_type": "User (from headers)",
+        }
+        # Try to enrich via SP lookup
+        try:
+            w = get_workspace_client()
+            users = list(w.users.list(filter=f'userName eq "{header_user["email"]}"'))
+            if users:
+                obo_identity = {
+                    "user_name": users[0].user_name,
+                    "display_name": users[0].display_name,
+                    "identity_type": "User (SP lookup)",
+                }
+        except Exception:
+            pass
     else:
-        obo_identity = {"unavailable": "No access token — only available when deployed"}
+        obo_identity = {"unavailable": "No user headers — only available when deployed"}
 
     return {
         "service_principal": sp_identity,
@@ -436,20 +511,31 @@ async def run_playground_action(
     action_info = PLAYGROUND_ACTIONS[action]
 
     # Build the client
+    obo_fallback = False
     if auth_mode == "obo":
         w = _get_obo_client(request)
         if w is None:
-            return {
-                "success": False,
-                "auth_mode": "obo",
-                "error": "No X-Forwarded-Access-Token header. OBO is only available when deployed.",
-            }
+            # Fallback: use SP client to look up data, flag the fallback
+            header_user = _get_user_from_headers(request)
+            if header_user.get("email"):
+                w = get_workspace_client()
+                obo_fallback = True
+            else:
+                return {
+                    "success": False,
+                    "auth_mode": "obo",
+                    "label": action_info["label"],
+                    "error": "OBO requires user_api_scopes. No X-Forwarded-Access-Token header available. "
+                             "Run: databricks apps update <app> --json '{\"user_api_scopes\": [\"sql\"]}' "
+                             "or enable user token passthrough for this workspace org.",
+                    "header_user": header_user,
+                }
     else:
         w = get_workspace_client()
 
     try:
         result = _execute_action(w, action)
-        return {
+        resp = {
             "success": True,
             "auth_mode": auth_mode,
             "action": action,
@@ -458,6 +544,16 @@ async def run_playground_action(
             "code": action_info["code"],
             "result": result,
         }
+        if obo_fallback:
+            header_user = _get_user_from_headers(request)
+            resp["obo_fallback"] = True
+            resp["obo_note"] = (
+                f"OBO token not available — ran via SP on behalf of "
+                f"{header_user.get('email', 'unknown')} (identified from headers). "
+                f"Results reflect the SP's permissions, not the user's."
+            )
+            resp["header_user"] = header_user
+        return resp
     except Exception as e:
         return {
             "success": False,

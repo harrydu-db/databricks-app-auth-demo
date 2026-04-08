@@ -278,7 +278,14 @@ async function loadOboUser() {
         }
 
         const identity = data.identity;
+        const methodBadge = {
+            'obo_token': '<span class="tag tag-obo">OBO Token</span>',
+            'sp_lookup': '<span class="tag tag-obo">SP Lookup by Email</span>',
+            'headers_only': '<span class="tag tag-header">Headers Only</span>',
+        }[data.method] || '';
+
         el.innerHTML = `
+            <div style="margin-bottom:12px">${methodBadge}</div>
             <div class="data-grid">
                 <div class="data-item">
                     <div class="label">Identity Type</div>
@@ -303,6 +310,16 @@ async function loadOboUser() {
                 <div style="margin-top:16px">
                     <div style="font-size:13px;font-weight:600;margin-bottom:8px">Groups</div>
                     <div>${identity.groups.map(g => `<span class="tag" style="margin:2px">${g}</span>`).join(' ')}</div>
+                </div>` : ''}
+            ${identity.entitlements ? `
+                <div style="margin-top:12px">
+                    <div style="font-size:13px;font-weight:600;margin-bottom:8px">Entitlements</div>
+                    <div>${identity.entitlements.map(e => `<span class="tag" style="margin:2px">${e}</span>`).join(' ')}</div>
+                </div>` : ''}
+            ${identity.source_headers ? `
+                <div style="margin-top:12px">
+                    <div style="font-size:13px;font-weight:600;margin-bottom:8px">Source Headers</div>
+                    <div class="json-viewer" style="max-height:150px">${syntaxHighlight(identity.source_headers)}</div>
                 </div>` : ''}
             <div class="note" style="margin-top:16px">${data.note}</div>
             <details style="margin-top:12px">
@@ -526,21 +543,39 @@ function renderPlaygroundResult(elementId, data, elapsed) {
     const el = document.getElementById(elementId);
 
     if (!data.success) {
-        // Error result
+        // Show header_user info if available alongside the error
+        const headerInfo = data.header_user && data.header_user.email
+            ? `<div class="note" style="margin-top:12px">
+                <strong>User identified from headers:</strong> ${data.header_user.email}
+                ${data.header_user.preferred_username ? ` (${data.header_user.preferred_username})` : ''}
+               </div>`
+            : '';
         el.innerHTML = `
             <div class="error-block">
                 <div class="error-type">${data.error_type || 'Error'}</div>
                 <div class="error-msg">${data.error}</div>
                 ${data.traceback ? `<details><summary style="cursor:pointer;font-size:12px;margin-top:4px">Traceback</summary><div class="error-trace">${data.traceback}</div></details>` : ''}
-            </div>`;
+            </div>
+            ${headerInfo}`;
         return;
     }
 
     const result = data.result;
     const count = Array.isArray(result) ? result.length : 1;
-    const modeLabel = data.auth_mode === 'sp' ? 'Service Principal' : 'On-Behalf-Of User';
+    let modeLabel = data.auth_mode === 'sp' ? 'Service Principal' : 'On-Behalf-Of User';
+
+    // Show fallback note if OBO fell back to SP + headers
+    let fallbackNote = '';
+    if (data.obo_fallback) {
+        modeLabel = `SP (on behalf of ${data.header_user?.email || 'user'})`;
+        fallbackNote = `
+            <div class="note" style="margin-bottom:12px">
+                <strong>OBO Fallback:</strong> ${data.obo_note}
+            </div>`;
+    }
 
     el.innerHTML = `
+        ${fallbackNote}
         <div class="result-stats">
             <div class="stat">Auth: <span class="stat-value">${modeLabel}</span></div>
             <div class="stat">Items: <span class="stat-value">${count}</span></div>
