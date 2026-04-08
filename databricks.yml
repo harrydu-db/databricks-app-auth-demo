@@ -1,0 +1,24 @@
+bundle:
+  name: databricks-app-auth-demo
+
+resources:
+  apps:
+    auth-demo:
+      name: databricks-app-auth-demo
+      source_code_path: .
+      description: "Databricks Apps Auth & SSO demo"
+      config:
+        command:
+          - "python"
+          - "-m"
+          - "uvicorn"
+          - "app:app"
+          - "--host"
+          - "0.0.0.0"
+          - "--port"
+          - "8000"
+
+targets:
+  dev:
+    mode: development
+    default: true

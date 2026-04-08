@@ -31,6 +31,18 @@ The Databricks proxy injects `X-Forwarded-*` headers into every request:
 
 ## Deploy to Databricks
 
+### Using Databricks Asset Bundles (recommended)
+
+```bash
+# Authenticate
+databricks auth login --host <workspace-url> --profile <profile>
+
+# Deploy the bundle
+databricks bundle deploy -p <profile>
+```
+
+### Using CLI directly
+
 ```bash
 # Authenticate
 databricks auth login --host <workspace-url> --profile <profile>
