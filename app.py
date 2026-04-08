@@ -255,7 +255,8 @@ async def get_obo_user(request: Request):
             host = os.environ.get("DATABRICKS_HOST", "")
             if host and not host.startswith("http"):
                 host = f"https://{host}"
-            w = WorkspaceClient(host=host, token=token)
+            cfg = Config(host=host, token=token, client_id=None, client_secret=None)
+            w = WorkspaceClient(config=cfg)
             me = w.current_user.me()
             user_info = _build_user_info(me)
             return {
@@ -370,7 +371,8 @@ async def auth_comparison(request: Request):
             host = os.environ.get("DATABRICKS_HOST", "")
             if host and not host.startswith("http"):
                 host = f"https://{host}"
-            w = WorkspaceClient(host=host, token=token)
+            cfg = Config(host=host, token=token, client_id=None, client_secret=None)
+            w = WorkspaceClient(config=cfg)
             me = w.current_user.me()
             obo_identity = {
                 "user_name": me.user_name,
@@ -424,7 +426,8 @@ def _get_obo_client(request: Request) -> Optional[WorkspaceClient]:
     host = os.environ.get("DATABRICKS_HOST", "")
     if host and not host.startswith("http"):
         host = f"https://{host}"
-    return WorkspaceClient(host=host, token=token)
+    cfg = Config(host=host, token=token, auth_type="pat")
+    return WorkspaceClient(config=cfg)
 
 
 def _serialize(obj) -> dict | list | str:
@@ -512,28 +515,28 @@ async def run_playground_action(
 
     # Build the client
     obo_fallback = False
-    if auth_mode == "obo":
-        w = _get_obo_client(request)
-        if w is None:
-            # Fallback: use SP client to look up data, flag the fallback
-            header_user = _get_user_from_headers(request)
-            if header_user.get("email"):
-                w = get_workspace_client()
-                obo_fallback = True
-            else:
-                return {
-                    "success": False,
-                    "auth_mode": "obo",
-                    "label": action_info["label"],
-                    "error": "OBO requires user_api_scopes. No X-Forwarded-Access-Token header available. "
-                             "Run: databricks apps update <app> --json '{\"user_api_scopes\": [\"sql\"]}' "
-                             "or enable user token passthrough for this workspace org.",
-                    "header_user": header_user,
-                }
-    else:
-        w = get_workspace_client()
-
     try:
+        if auth_mode == "obo":
+            w = _get_obo_client(request)
+            if w is None:
+                # Fallback: use SP client to look up data, flag the fallback
+                header_user = _get_user_from_headers(request)
+                if header_user.get("email"):
+                    w = get_workspace_client()
+                    obo_fallback = True
+                else:
+                    return {
+                        "success": False,
+                        "auth_mode": "obo",
+                        "label": action_info["label"],
+                        "error": "OBO requires user_api_scopes. No X-Forwarded-Access-Token header available. "
+                                 "Run: databricks apps update <app> --json '{\"user_api_scopes\": [\"sql\"]}' "
+                                 "or enable user token passthrough for this workspace org.",
+                        "header_user": header_user,
+                    }
+        else:
+            w = get_workspace_client()
+
         result = _execute_action(w, action)
         resp = {
             "success": True,
