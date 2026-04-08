@@ -370,6 +370,7 @@ body {
     line-height: 1.6;
     overflow-x: auto;
     margin: 12px 0;
+    white-space: pre;
 }
 
 .code-comment { color: #6C7086; }

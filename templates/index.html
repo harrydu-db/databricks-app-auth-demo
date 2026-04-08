@@ -100,12 +100,10 @@
                             </div>
                             <div class="card-body">
                                 <p style="font-size:13px">The app's own identity. Created automatically when you deploy. Used by the Databricks SDK by default.</p>
-                                <div class="code-block">
-<span class="code-comment"># SDK uses the app's SP credentials</span>
+                                <div class="code-block"><span class="code-comment"># SDK uses the app's SP credentials</span>
 w = <span class="code-func">WorkspaceClient</span>()
 me = w.current_user.<span class="code-func">me</span>()
-<span class="code-comment"># Returns: Service Principal info</span>
-                                </div>
+<span class="code-comment"># Returns: Service Principal info</span></div>
                                 <p style="font-size:12px;color:var(--db-text-secondary);margin-top:8px">
                                     Best for: background jobs, shared resources, admin operations
                                 </p>
@@ -117,13 +115,11 @@ me = w.current_user.<span class="code-func">me</span>()
                             </div>
                             <div class="card-body">
                                 <p style="font-size:13px">The logged-in user's identity. Uses the forwarded access token to act as the user.</p>
-                                <div class="code-block">
-<span class="code-comment"># Use the user's forwarded token</span>
+                                <div class="code-block"><span class="code-comment"># Use the user's forwarded token</span>
 token = request.headers[<span class="code-string">"X-Forwarded-Access-Token"</span>]
 w = <span class="code-func">WorkspaceClient</span>(host=host, token=token)
 me = w.current_user.<span class="code-func">me</span>()
-<span class="code-comment"># Returns: Logged-in user info</span>
-                                </div>
+<span class="code-comment"># Returns: Logged-in user info</span></div>
                                 <p style="font-size:12px;color:var(--db-text-secondary);margin-top:8px">
                                     Best for: user-specific queries, permission enforcement, audit trails
                                 </p>
