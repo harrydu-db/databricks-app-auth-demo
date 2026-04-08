@@ -388,3 +388,166 @@ window.refreshAll = () => {
     loadOboUser();
     loadComparison();
 };
+
+
+// ===================================================================
+// Playground
+// ===================================================================
+
+let pgActions = {};
+let pgAuthMode = 'sp';
+
+// Load available actions into the dropdown
+async function loadPlaygroundActions() {
+    try {
+        pgActions = await fetchApi('/api/playground/actions');
+        const select = document.getElementById('pg-action');
+        select.innerHTML = '';
+        for (const [id, info] of Object.entries(pgActions)) {
+            const opt = document.createElement('option');
+            opt.value = id;
+            opt.textContent = `${info.label}  —  ${info.description}`;
+            select.appendChild(opt);
+        }
+        // Show code preview for first action
+        updateCodePreview();
+        select.addEventListener('change', updateCodePreview);
+    } catch (e) {
+        console.error('Failed to load playground actions', e);
+    }
+}
+
+function setAuthMode(mode) {
+    pgAuthMode = mode;
+    document.querySelectorAll('.auth-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.mode === mode);
+    });
+    updateCodePreview();
+}
+window.setAuthMode = setAuthMode;
+
+function updateCodePreview() {
+    const actionId = document.getElementById('pg-action').value;
+    const info = pgActions[actionId];
+    if (!info) return;
+
+    const codeCard = document.getElementById('pg-code-card');
+    codeCard.style.display = '';
+
+    const tagEl = document.getElementById('pg-code-auth-tag');
+    tagEl.className = pgAuthMode === 'sp' ? 'tag tag-sp' : 'tag tag-obo';
+    tagEl.textContent = pgAuthMode === 'sp' ? 'Service Principal' : 'On-Behalf-Of';
+
+    // Build a readable code snippet
+    let setup;
+    if (pgAuthMode === 'sp') {
+        setup = `from databricks.sdk import WorkspaceClient\n\n# Using the app's Service Principal credentials\nw = WorkspaceClient()\n`;
+    } else {
+        setup = `from databricks.sdk import WorkspaceClient\nfrom fastapi import Request\n\n# Using the logged-in user's forwarded token (OBO)\ntoken = request.headers["X-Forwarded-Access-Token"]\nw = WorkspaceClient(host=host, token=token)\n`;
+    }
+
+    const preview = document.getElementById('pg-code-preview');
+    preview.textContent = setup + '\n' + info.code;
+}
+
+async function runPlayground() {
+    const actionId = document.getElementById('pg-action').value;
+    if (!actionId) return;
+
+    const btn = document.getElementById('pg-run');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner" style="width:14px;height:14px;border-width:2px;margin:0 8px 0 0;vertical-align:middle"></span>Running...';
+
+    // Hide dual result, show single
+    document.getElementById('pg-dual-result').style.display = 'none';
+    const resultCard = document.getElementById('pg-result-card');
+    resultCard.style.display = '';
+    document.getElementById('pg-result-content').innerHTML = '<div class="loading"><div class="spinner"></div><div>Executing...</div></div>';
+
+    const startTime = performance.now();
+    try {
+        const data = await fetchApi(`/api/playground/run?action=${actionId}&auth_mode=${pgAuthMode}`);
+        const elapsed = ((performance.now() - startTime) / 1000).toFixed(2);
+        renderPlaygroundResult('pg-result-content', data, elapsed);
+
+        // Update title and tag
+        document.getElementById('pg-result-title').textContent = data.label || 'Result';
+        const tag = document.getElementById('pg-result-tag');
+        tag.className = pgAuthMode === 'sp' ? 'tag tag-sp' : 'tag tag-obo';
+        tag.textContent = pgAuthMode === 'sp' ? 'Service Principal' : 'On-Behalf-Of';
+    } catch (e) {
+        document.getElementById('pg-result-content').innerHTML = `
+            <div class="error-block">
+                <div class="error-type">Network Error</div>
+                <div class="error-msg">${e.message}</div>
+            </div>`;
+    }
+
+    btn.disabled = false;
+    btn.innerHTML = '&#9654; Run';
+}
+window.runPlayground = runPlayground;
+
+async function runBothModes() {
+    const actionId = document.getElementById('pg-action').value;
+    if (!actionId) return;
+
+    const btn = document.querySelector('.btn-run-both');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner" style="width:14px;height:14px;border-width:2px;margin:0 8px 0 0;vertical-align:middle"></span>Running both...';
+
+    // Hide single result, show dual
+    document.getElementById('pg-result-card').style.display = 'none';
+    document.getElementById('pg-dual-result').style.display = '';
+    document.getElementById('pg-dual-sp').innerHTML = '<div class="loading"><div class="spinner"></div><div>Running as SP...</div></div>';
+    document.getElementById('pg-dual-obo').innerHTML = '<div class="loading"><div class="spinner"></div><div>Running as OBO...</div></div>';
+
+    // Run both in parallel
+    const startSp = performance.now();
+    const startObo = performance.now();
+
+    const [spData, oboData] = await Promise.all([
+        fetchApi(`/api/playground/run?action=${actionId}&auth_mode=sp`).catch(e => ({ success: false, error: e.message })),
+        fetchApi(`/api/playground/run?action=${actionId}&auth_mode=obo`).catch(e => ({ success: false, error: e.message })),
+    ]);
+
+    const elapsedSp = ((performance.now() - startSp) / 1000).toFixed(2);
+    const elapsedObo = ((performance.now() - startObo) / 1000).toFixed(2);
+
+    renderPlaygroundResult('pg-dual-sp', spData, elapsedSp);
+    renderPlaygroundResult('pg-dual-obo', oboData, elapsedObo);
+
+    btn.disabled = false;
+    btn.innerHTML = '&#9664;&#9654; Run Both (SP + OBO) Side by Side';
+}
+window.runBothModes = runBothModes;
+
+function renderPlaygroundResult(elementId, data, elapsed) {
+    const el = document.getElementById(elementId);
+
+    if (!data.success) {
+        // Error result
+        el.innerHTML = `
+            <div class="error-block">
+                <div class="error-type">${data.error_type || 'Error'}</div>
+                <div class="error-msg">${data.error}</div>
+                ${data.traceback ? `<details><summary style="cursor:pointer;font-size:12px;margin-top:4px">Traceback</summary><div class="error-trace">${data.traceback}</div></details>` : ''}
+            </div>`;
+        return;
+    }
+
+    const result = data.result;
+    const count = Array.isArray(result) ? result.length : 1;
+    const modeLabel = data.auth_mode === 'sp' ? 'Service Principal' : 'On-Behalf-Of User';
+
+    el.innerHTML = `
+        <div class="result-stats">
+            <div class="stat">Auth: <span class="stat-value">${modeLabel}</span></div>
+            <div class="stat">Items: <span class="stat-value">${count}</span></div>
+            <div class="stat">Time: <span class="stat-value">${elapsed}s</span></div>
+        </div>
+        <div class="json-viewer" style="max-height:500px">${syntaxHighlight(result)}</div>`;
+}
+
+// Init playground on load
+document.addEventListener('DOMContentLoaded', loadPlaygroundActions);

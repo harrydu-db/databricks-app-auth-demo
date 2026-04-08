@@ -45,6 +45,7 @@
             <button class="tab" data-tab="sdk">SDK Identity</button>
             <button class="tab" data-tab="obo">OBO Identity</button>
             <button class="tab" data-tab="comparison">SP vs OBO</button>
+            <button class="tab" data-tab="playground" style="color:var(--db-red);font-weight:600">Playground</button>
         </div>
 
         <!-- Panel: Overview -->
@@ -385,6 +386,101 @@ print(me.entitlements)   <span class="code-comment"># SP entitlements</span></di
                             </tr>
                         </tbody>
                     </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- Panel: Playground -->
+        <div class="panel" id="panel-playground">
+            <div class="card">
+                <div class="card-header">
+                    <h3>API Playground</h3>
+                    <span class="tag" style="background:#FEF3C7;color:#D97706">Interactive</span>
+                </div>
+                <div class="card-body">
+                    <p style="font-size:13px;color:var(--db-text-secondary);margin-bottom:16px">
+                        Pick a Databricks SDK action and an auth mode, then hit <strong>Run</strong>.
+                        Try the same action with both <span class="tag tag-sp">SP</span> and
+                        <span class="tag tag-obo">OBO</span> to see how the results differ —
+                        the SP (app identity) and the logged-in user often have different permissions.
+                    </p>
+
+                    <!-- Controls -->
+                    <div class="playground-controls">
+                        <div class="control-row">
+                            <div class="control-group">
+                                <label class="control-label">API Action</label>
+                                <select id="pg-action" class="control-select">
+                                    <option value="">Loading actions...</option>
+                                </select>
+                            </div>
+                            <div class="control-group">
+                                <label class="control-label">Auth Mode</label>
+                                <div class="auth-toggle">
+                                    <button class="auth-btn active" data-mode="sp" onclick="setAuthMode('sp')">
+                                        <span class="tag tag-sp">SP</span> Service Principal
+                                    </button>
+                                    <button class="auth-btn" data-mode="obo" onclick="setAuthMode('obo')">
+                                        <span class="tag tag-obo">OBO</span> On-Behalf-Of
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="control-group" style="align-self:flex-end">
+                                <button class="btn-run" id="pg-run" onclick="runPlayground()">
+                                    &#9654; Run
+                                </button>
+                            </div>
+                        </div>
+                        <div class="control-row" style="margin-top:8px">
+                            <button class="btn-run-both" onclick="runBothModes()">
+                                &#9664;&#9654; Run Both (SP + OBO) Side by Side
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Code preview -->
+            <div class="card" id="pg-code-card" style="display:none">
+                <div class="card-header">
+                    <h3>Python Code</h3>
+                    <span class="tag" id="pg-code-auth-tag"></span>
+                </div>
+                <div class="card-body">
+                    <div class="code-block" id="pg-code-preview"></div>
+                </div>
+            </div>
+
+            <!-- Single result -->
+            <div class="card" id="pg-result-card" style="display:none">
+                <div class="card-header">
+                    <h3 id="pg-result-title">Result</h3>
+                    <span id="pg-result-tag"></span>
+                </div>
+                <div class="card-body">
+                    <div id="pg-result-content"></div>
+                </div>
+            </div>
+
+            <!-- Side-by-side results -->
+            <div id="pg-dual-result" style="display:none">
+                <div class="comparison">
+                    <div class="comparison-card sp">
+                        <div class="card-header">
+                            <h3><span class="tag tag-sp">Service Principal</span> Result</h3>
+                        </div>
+                        <div class="card-body">
+                            <div id="pg-dual-sp" class="json-viewer">Running...</div>
+                        </div>
+                    </div>
+                    <div class="comparison-card obo">
+                        <div class="card-header">
+                            <h3><span class="tag tag-obo">On-Behalf-Of</span> Result</h3>
+                        </div>
+                        <div class="card-body">
+                            <div id="pg-dual-obo" class="json-viewer">Running...</div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>

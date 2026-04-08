@@ -13,13 +13,16 @@ import json
 import os
 import traceback
 from datetime import datetime
+from enum import Enum
+from typing import Optional
 
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.core import Config
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
 
 app = FastAPI(title="Databricks Auth Demo")
 
@@ -332,3 +335,227 @@ async def auth_comparison(request: Request):
                                  "enforce the user's permissions and audit actions under their name.",
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# Playground: Interactive API Explorer
+# ---------------------------------------------------------------------------
+
+def _get_obo_client(request: Request) -> Optional[WorkspaceClient]:
+    """Build an OBO WorkspaceClient from the forwarded token, or None."""
+    token = request.headers.get("X-Forwarded-Access-Token")
+    if not token:
+        return None
+    host = os.environ.get("DATABRICKS_HOST", "")
+    if host and not host.startswith("http"):
+        host = f"https://{host}"
+    return WorkspaceClient(host=host, token=token)
+
+
+def _serialize(obj) -> dict | list | str:
+    """Best-effort serialise SDK objects to JSON-safe dicts."""
+    if obj is None:
+        return None
+    if isinstance(obj, (str, int, float, bool)):
+        return obj
+    if isinstance(obj, dict):
+        return {k: _serialize(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_serialize(i) for i in obj]
+    if hasattr(obj, "as_dict"):
+        return obj.as_dict()
+    return str(obj)
+
+
+# Registry of playground actions
+PLAYGROUND_ACTIONS = {
+    "current_user": {
+        "label": "Get Current User",
+        "description": "w.current_user.me()",
+        "code": 'w = WorkspaceClient(...)\nme = w.current_user.me()\nprint(me.display_name, me.user_name)',
+    },
+    "list_clusters": {
+        "label": "List Clusters",
+        "description": "w.clusters.list()",
+        "code": 'clusters = w.clusters.list()\nfor c in clusters:\n    print(c.cluster_name, c.state)',
+    },
+    "list_warehouses": {
+        "label": "List SQL Warehouses",
+        "description": "w.warehouses.list()",
+        "code": 'warehouses = w.warehouses.list()\nfor wh in warehouses:\n    print(wh.name, wh.state)',
+    },
+    "list_jobs": {
+        "label": "List Jobs (first 10)",
+        "description": "w.jobs.list(limit=10)",
+        "code": 'jobs = w.jobs.list(limit=10)\nfor j in jobs:\n    print(j.settings.name)',
+    },
+    "list_catalogs": {
+        "label": "List Unity Catalogs",
+        "description": "w.catalogs.list()",
+        "code": 'catalogs = w.catalogs.list()\nfor c in catalogs:\n    print(c.name, c.owner)',
+    },
+    "list_workspace": {
+        "label": "List Workspace Home",
+        "description": 'w.workspace.list("/")',
+        "code": 'items = w.workspace.list("/")\nfor item in items:\n    print(item.path, item.object_type)',
+    },
+    "list_serving_endpoints": {
+        "label": "List Serving Endpoints",
+        "description": "w.serving_endpoints.list()",
+        "code": 'endpoints = w.serving_endpoints.list()\nfor ep in endpoints:\n    print(ep.name, ep.state)',
+    },
+    "list_repos": {
+        "label": "List Git Repos",
+        "description": "w.repos.list()",
+        "code": 'repos = w.repos.list()\nfor r in repos:\n    print(r.path, r.url)',
+    },
+}
+
+
+@app.get("/api/playground/actions")
+async def list_playground_actions():
+    """Return the list of available playground actions."""
+    return {
+        action_id: {"label": info["label"], "description": info["description"], "code": info["code"]}
+        for action_id, info in PLAYGROUND_ACTIONS.items()
+    }
+
+
+@app.get("/api/playground/run")
+async def run_playground_action(
+    request: Request,
+    action: str = Query(..., description="Action ID from /api/playground/actions"),
+    auth_mode: str = Query("sp", description="'sp' for Service Principal, 'obo' for On-Behalf-Of"),
+):
+    """
+    Execute a playground action with the chosen auth mode and return the result.
+    """
+    if action not in PLAYGROUND_ACTIONS:
+        return {"success": False, "error": f"Unknown action: {action}"}
+
+    action_info = PLAYGROUND_ACTIONS[action]
+
+    # Build the client
+    if auth_mode == "obo":
+        w = _get_obo_client(request)
+        if w is None:
+            return {
+                "success": False,
+                "auth_mode": "obo",
+                "error": "No X-Forwarded-Access-Token header. OBO is only available when deployed.",
+            }
+    else:
+        w = get_workspace_client()
+
+    try:
+        result = _execute_action(w, action)
+        return {
+            "success": True,
+            "auth_mode": auth_mode,
+            "action": action,
+            "label": action_info["label"],
+            "description": action_info["description"],
+            "code": action_info["code"],
+            "result": result,
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "auth_mode": auth_mode,
+            "action": action,
+            "label": action_info["label"],
+            "error": str(e),
+            "error_type": type(e).__name__,
+            "traceback": traceback.format_exc(),
+        }
+
+
+def _execute_action(w: WorkspaceClient, action: str):
+    """Run the SDK call and return serialised results."""
+    if action == "current_user":
+        me = w.current_user.me()
+        return _serialize(me)
+
+    if action == "list_clusters":
+        clusters = list(w.clusters.list())
+        return [
+            {
+                "cluster_name": c.cluster_name,
+                "cluster_id": c.cluster_id,
+                "state": str(c.state) if c.state else None,
+                "creator_user_name": c.creator_user_name,
+                "spark_version": c.spark_version,
+            }
+            for c in clusters[:25]
+        ]
+
+    if action == "list_warehouses":
+        warehouses = list(w.warehouses.list())
+        return [
+            {
+                "name": wh.name,
+                "id": wh.id,
+                "state": str(wh.state) if wh.state else None,
+                "cluster_size": wh.cluster_size,
+                "creator_name": wh.creator_name,
+            }
+            for wh in warehouses[:25]
+        ]
+
+    if action == "list_jobs":
+        jobs = list(w.jobs.list(limit=10))
+        return [
+            {
+                "job_id": j.job_id,
+                "name": j.settings.name if j.settings else None,
+                "creator_user_name": j.creator_user_name,
+            }
+            for j in jobs[:10]
+        ]
+
+    if action == "list_catalogs":
+        catalogs = list(w.catalogs.list())
+        return [
+            {
+                "name": c.name,
+                "owner": c.owner,
+                "catalog_type": str(c.catalog_type) if c.catalog_type else None,
+                "comment": c.comment,
+            }
+            for c in catalogs[:25]
+        ]
+
+    if action == "list_workspace":
+        items = list(w.workspace.list("/"))
+        return [
+            {
+                "path": item.path,
+                "object_type": str(item.object_type) if item.object_type else None,
+            }
+            for item in items[:30]
+        ]
+
+    if action == "list_serving_endpoints":
+        endpoints = list(w.serving_endpoints.list())
+        return [
+            {
+                "name": ep.name,
+                "creator": ep.creator,
+                "state": _serialize(ep.state) if ep.state else None,
+            }
+            for ep in endpoints[:25]
+        ]
+
+    if action == "list_repos":
+        repos = list(w.repos.list())
+        return [
+            {
+                "path": r.path,
+                "url": r.url,
+                "branch": r.branch,
+                "provider": r.provider,
+            }
+            for r in repos[:25]
+        ]
+
+    return {"error": "Unknown action"}

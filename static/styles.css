@@ -458,3 +458,179 @@ body {
     color: #92400E;
     margin-top: 12px;
 }
+
+/* Playground */
+.playground-controls {
+    background: var(--db-code-bg);
+    border-radius: 8px;
+    padding: 16px;
+}
+
+.control-row {
+    display: flex;
+    gap: 16px;
+    align-items: flex-start;
+    flex-wrap: wrap;
+}
+
+.control-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.control-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--db-text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.control-select {
+    font-family: inherit;
+    font-size: 14px;
+    padding: 8px 12px;
+    border: 1px solid var(--db-border);
+    border-radius: 6px;
+    background: white;
+    color: var(--db-text);
+    min-width: 240px;
+    cursor: pointer;
+}
+
+.control-select:focus {
+    outline: 2px solid var(--db-red);
+    outline-offset: -1px;
+}
+
+.auth-toggle {
+    display: flex;
+    gap: 4px;
+    background: white;
+    border: 1px solid var(--db-border);
+    border-radius: 6px;
+    padding: 3px;
+}
+
+.auth-btn {
+    font-family: inherit;
+    font-size: 13px;
+    padding: 6px 14px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    cursor: pointer;
+    color: var(--db-text-secondary);
+    transition: all 0.2s;
+    white-space: nowrap;
+}
+
+.auth-btn.active {
+    background: var(--db-text);
+    color: white;
+}
+
+.auth-btn .tag {
+    font-size: 11px;
+    vertical-align: middle;
+    margin-right: 2px;
+}
+
+.btn-run {
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    padding: 8px 24px;
+    border: none;
+    border-radius: 6px;
+    background: var(--db-red);
+    color: white;
+    cursor: pointer;
+    transition: background 0.2s;
+    white-space: nowrap;
+}
+
+.btn-run:hover {
+    background: var(--db-red-dark);
+}
+
+.btn-run:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.btn-run-both {
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    padding: 8px 20px;
+    border: 2px solid var(--db-text);
+    border-radius: 6px;
+    background: white;
+    color: var(--db-text);
+    cursor: pointer;
+    transition: all 0.2s;
+}
+
+.btn-run-both:hover {
+    background: var(--db-text);
+    color: white;
+}
+
+.btn-run-both:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+/* Result stats bar */
+.result-stats {
+    display: flex;
+    gap: 16px;
+    padding: 10px 0;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--db-border);
+    font-size: 12px;
+    color: var(--db-text-secondary);
+}
+
+.result-stats .stat {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.result-stats .stat-value {
+    font-weight: 600;
+    color: var(--db-text);
+}
+
+/* Error result */
+.error-block {
+    background: #FEF2F2;
+    border: 1px solid #FECACA;
+    border-radius: 6px;
+    padding: 16px;
+}
+
+.error-block .error-type {
+    font-weight: 600;
+    color: #DC2626;
+    font-size: 14px;
+    margin-bottom: 4px;
+}
+
+.error-block .error-msg {
+    color: #991B1B;
+    font-size: 13px;
+    margin-bottom: 8px;
+}
+
+.error-block .error-trace {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    color: #6B7280;
+    white-space: pre-wrap;
+    max-height: 200px;
+    overflow-y: auto;
+}
