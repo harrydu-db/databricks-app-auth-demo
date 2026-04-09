@@ -64,6 +64,46 @@ body {
     color: var(--db-text-secondary);
 }
 
+.header-user {
+    font-size: 13px;
+    color: var(--db-text-secondary);
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.btn-login, .btn-logout {
+    border: 1px solid var(--db-border);
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-size: 13px;
+    font-family: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s;
+}
+
+.btn-login {
+    background: var(--db-red);
+    color: white;
+    border-color: var(--db-red);
+}
+
+.btn-login:hover {
+    background: var(--db-red-dark);
+    border-color: var(--db-red-dark);
+}
+
+.btn-logout {
+    background: white;
+    color: var(--db-text);
+}
+
+.btn-logout:hover {
+    background: var(--db-code-bg);
+}
+
 /* Main content */
 .container {
     max-width: 1100px;

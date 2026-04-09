@@ -11,6 +11,7 @@ Demonstrates how authentication works in Databricks Apps:
 
 import json
 import os
+import time
 import traceback
 from datetime import datetime
 from enum import Enum
@@ -24,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-app = FastAPI(title="Databricks Auth Demo")
+app = FastAPI(title="App Authentication and API Demo")
 
 # Serve static files
 static_dir = os.path.join(os.path.dirname(__file__), "static")
@@ -83,6 +84,19 @@ async def get_environment():
         "app_name": os.environ.get("DATABRICKS_APP_NAME", "N/A (running locally)"),
         "databricks_host": os.environ.get("DATABRICKS_HOST", "N/A"),
         "timestamp": datetime.utcnow().isoformat(),
+    }
+
+
+@app.get("/api/login-status")
+async def login_status(request: Request):
+    """Return the current user's login status based on proxy headers."""
+    user = _get_user_from_headers(request)
+    logged_in = bool(user.get("email"))
+    return {
+        "logged_in": logged_in,
+        "email": user.get("email"),
+        "username": user.get("preferred_username"),
+        "has_token": _has_access_token(request),
     }
 
 
@@ -252,11 +266,7 @@ async def get_obo_user(request: Request):
     # --- Path 1: Full OBO with access token ---
     if token:
         try:
-            host = os.environ.get("DATABRICKS_HOST", "")
-            if host and not host.startswith("http"):
-                host = f"https://{host}"
-            cfg = Config(host=host, token=token, client_id=None, client_secret=None)
-            w = WorkspaceClient(config=cfg)
+            w = _get_obo_client(request)
             me = w.current_user.me()
             user_info = _build_user_info(me)
             return {
@@ -268,7 +278,12 @@ async def get_obo_user(request: Request):
             }
         except Exception as e:
             return {"success": False, "available": True, "method": "obo_token",
-                    "error": str(e), "traceback": traceback.format_exc()}
+                    "error": str(e), "traceback": traceback.format_exc(),
+                    "debug": {
+                        "env_client_id": os.environ.get("DATABRICKS_CLIENT_ID", "<not set>"),
+                        "env_client_secret": "***" if os.environ.get("DATABRICKS_CLIENT_SECRET") else "<not set>",
+                        "env_host": os.environ.get("DATABRICKS_HOST", "<not set>"),
+                    }}
 
     # --- Path 2: Header-based identity + SP lookup ---
     if header_user.get("email"):
@@ -368,11 +383,7 @@ async def auth_comparison(request: Request):
     token = request.headers.get("X-Forwarded-Access-Token")
     if token:
         try:
-            host = os.environ.get("DATABRICKS_HOST", "")
-            if host and not host.startswith("http"):
-                host = f"https://{host}"
-            cfg = Config(host=host, token=token, client_id=None, client_secret=None)
-            w = WorkspaceClient(config=cfg)
+            w = _get_obo_client(request)
             me = w.current_user.me()
             obo_identity = {
                 "user_name": me.user_name,
@@ -423,11 +434,28 @@ def _get_obo_client(request: Request) -> Optional[WorkspaceClient]:
     token = request.headers.get("X-Forwarded-Access-Token")
     if not token:
         return None
+    return _obo_workspace_client(token)
+
+
+def _obo_workspace_client(token: str) -> WorkspaceClient:
+    """Build an OBO WorkspaceClient from the forwarded token.
+
+    Note: env vars are only cleared during construction. For endpoints that
+    make multiple calls, prefer _obo_current_user() or manage env vars at
+    the call site.
+    """
     host = os.environ.get("DATABRICKS_HOST", "")
     if host and not host.startswith("http"):
         host = f"https://{host}"
-    cfg = Config(host=host, token=token, auth_type="pat")
-    return WorkspaceClient(config=cfg)
+    saved = {}
+    for key in ("DATABRICKS_CLIENT_ID", "DATABRICKS_CLIENT_SECRET"):
+        if key in os.environ:
+            saved[key] = os.environ.pop(key)
+    try:
+        cfg = Config(host=host, token=token)
+        return WorkspaceClient(config=cfg)
+    finally:
+        os.environ.update(saved)
 
 
 def _serialize(obj) -> dict | list | str:
@@ -446,46 +474,97 @@ def _serialize(obj) -> dict | list | str:
 
 
 # Registry of playground actions
+# obo_supported: whether OBO tokens have the required scope for this action.
+# Valid OBO scopes: sql, dashboards.genie, files.files (+ auto-granted iam scopes).
+# All other APIs (clusters, jobs, unity-catalog, workspace, serving-endpoints, repos)
+# require SP auth.
 PLAYGROUND_ACTIONS = {
     "current_user": {
         "label": "Get Current User",
         "description": "w.current_user.me()",
         "code": 'w = WorkspaceClient(...)\nme = w.current_user.me()\nprint(me.display_name, me.user_name)',
+        "obo_supported": True,
+        "required_scope": "iam (auto-granted)",
     },
     "list_clusters": {
         "label": "List Clusters",
         "description": "w.clusters.list()",
         "code": 'clusters = w.clusters.list()\nfor c in clusters:\n    print(c.cluster_name, c.state)',
+        "obo_supported": False,
+        "required_scope": "clusters (not available for OBO)",
     },
     "list_warehouses": {
         "label": "List SQL Warehouses",
         "description": "w.warehouses.list()",
         "code": 'warehouses = w.warehouses.list()\nfor wh in warehouses:\n    print(wh.name, wh.state)',
+        "obo_supported": True,
+        "required_scope": "sql",
     },
     "list_jobs": {
         "label": "List Jobs (first 10)",
         "description": "w.jobs.list(limit=10)",
         "code": 'jobs = w.jobs.list(limit=10)\nfor j in jobs:\n    print(j.settings.name)',
+        "obo_supported": False,
+        "required_scope": "jobs (not available for OBO)",
     },
     "list_catalogs": {
         "label": "List Unity Catalogs",
         "description": "w.catalogs.list()",
         "code": 'catalogs = w.catalogs.list()\nfor c in catalogs:\n    print(c.name, c.owner)',
+        "obo_supported": False,
+        "required_scope": "unity-catalog (not available for OBO)",
     },
     "list_workspace": {
         "label": "List Workspace Home",
         "description": 'w.workspace.list("/")',
         "code": 'items = w.workspace.list("/")\nfor item in items:\n    print(item.path, item.object_type)',
+        "obo_supported": False,
+        "required_scope": "workspace (not available for OBO)",
     },
     "list_serving_endpoints": {
         "label": "List Serving Endpoints",
         "description": "w.serving_endpoints.list()",
         "code": 'endpoints = w.serving_endpoints.list()\nfor ep in endpoints:\n    print(ep.name, ep.state)',
+        "obo_supported": False,
+        "required_scope": "serving-endpoints (not available for OBO)",
     },
     "list_repos": {
         "label": "List Git Repos",
         "description": "w.repos.list()",
         "code": 'repos = w.repos.list()\nfor r in repos:\n    print(r.path, r.url)',
+        "obo_supported": False,
+        "required_scope": "repos (not available for OBO)",
+    },
+    "sql_query": {
+        "label": "Run SQL Query",
+        "description": "w.statement_execution.execute_statement()",
+        "code": 'resp = w.statement_execution.execute_statement(\n    warehouse_id=warehouse_id,\n    statement="SELECT current_user(), current_catalog(), current_schema()"\n)\nprint(resp.result)',
+        "obo_supported": True,
+        "required_scope": "sql",
+    },
+    "list_genie_spaces": {
+        "label": "List Genie Spaces",
+        "description": "GET /api/2.0/genie/spaces",
+        "code": 'resp = w.api_client.do("GET", "/api/2.0/genie/spaces")\nfor space in resp.get("spaces", []):\n    print(space["space_id"], space.get("title"))',
+        "obo_supported": False,
+        "required_scope": "dashboards.genie (OBO scope may not be enabled for this workspace)",
+    },
+    "list_volumes_files": {
+        "label": "List Files in Volumes",
+        "description": "w.files.list_directory_contents()",
+        "code": 'files = w.files.list_directory_contents("/Volumes")\nfor f in files:\n    print(f.path, f.is_directory)',
+        "obo_supported": True,
+        "required_scope": "files.files",
+    },
+    "ask_genie": {
+        "label": "Ask Genie",
+        "description": "Start a Genie conversation with a question",
+        "code": 'resp = w.api_client.do("POST",\n    f"/api/2.0/genie/spaces/{space_id}/start-conversation",\n    body={"content": "What are the top 10 products by revenue?"})\n# Poll until complete, then read the result',
+        "obo_supported": False,
+        "required_scope": "dashboards.genie (OBO scope may not be enabled for this workspace)",
+        "has_input": True,
+        "input_label": "Question",
+        "input_placeholder": "e.g. What are the top 10 products by revenue?",
     },
 }
 
@@ -494,7 +573,16 @@ PLAYGROUND_ACTIONS = {
 async def list_playground_actions():
     """Return the list of available playground actions."""
     return {
-        action_id: {"label": info["label"], "description": info["description"], "code": info["code"]}
+        action_id: {
+            "label": info["label"],
+            "description": info["description"],
+            "code": info["code"],
+            "obo_supported": info.get("obo_supported", True),
+            "required_scope": info.get("required_scope", ""),
+            "has_input": info.get("has_input", False),
+            "input_label": info.get("input_label", ""),
+            "input_placeholder": info.get("input_placeholder", ""),
+        }
         for action_id, info in PLAYGROUND_ACTIONS.items()
     }
 
@@ -504,6 +592,7 @@ async def run_playground_action(
     request: Request,
     action: str = Query(..., description="Action ID from /api/playground/actions"),
     auth_mode: str = Query("sp", description="'sp' for Service Principal, 'obo' for On-Behalf-Of"),
+    user_input: str = Query("", description="User input for actions that accept it"),
 ):
     """
     Execute a playground action with the chosen auth mode and return the result.
@@ -512,6 +601,25 @@ async def run_playground_action(
         return {"success": False, "error": f"Unknown action: {action}"}
 
     action_info = PLAYGROUND_ACTIONS[action]
+
+    # Block OBO for actions that require scopes not available to OBO tokens
+    if auth_mode == "obo" and not action_info.get("obo_supported", True):
+        return {
+            "success": False,
+            "auth_mode": "obo",
+            "action": action,
+            "label": action_info["label"],
+            "error": f"This API is not available via OBO. "
+                     f"Required scope: {action_info.get('required_scope', 'unknown')}. "
+                     f"OBO tokens only support: sql, dashboards.genie, files.files. "
+                     f"Use Service Principal (SP) auth for this action.",
+            "error_type": "ScopeNotAvailable",
+            "obo_scope_info": {
+                "required": action_info.get("required_scope"),
+                "available_obo_scopes": ["sql", "dashboards.genie", "files.files"],
+                "recommendation": "Use SP auth mode for this action",
+            },
+        }
 
     # Build the client
     obo_fallback = False
@@ -537,7 +645,7 @@ async def run_playground_action(
         else:
             w = get_workspace_client()
 
-        result = _execute_action(w, action)
+        result = _execute_action(w, action, user_input=user_input)
         resp = {
             "success": True,
             "auth_mode": auth_mode,
@@ -558,18 +666,40 @@ async def run_playground_action(
             resp["header_user"] = header_user
         return resp
     except Exception as e:
+        error_msg = str(e)
+        # Detect scope errors and return a friendly response
+        if "does not have required scopes" in error_msg:
+            import re
+            scope_match = re.search(r"required scopes: (\S+)", error_msg)
+            missing_scope = scope_match.group(1) if scope_match else "unknown"
+            return {
+                "success": False,
+                "auth_mode": auth_mode,
+                "action": action,
+                "label": action_info["label"],
+                "error": f"This API requires the '{missing_scope}' scope, which is not available on the current token.",
+                "error_type": "ScopeNotAvailable",
+                "obo_scope_info": {
+                    "required": missing_scope,
+                    "available_obo_scopes": ["sql", "dashboards.genie", "files.files"],
+                    "recommendation": "Use SP auth mode, or ensure the required scope is enabled for this workspace.",
+                },
+            }
         return {
             "success": False,
             "auth_mode": auth_mode,
             "action": action,
             "label": action_info["label"],
-            "error": str(e),
+            "error": error_msg,
             "error_type": type(e).__name__,
             "traceback": traceback.format_exc(),
         }
 
 
-def _execute_action(w: WorkspaceClient, action: str):
+GENIE_SPACE_ID = "01f12df4caf21649acd0cc754b428721"
+
+
+def _execute_action(w: WorkspaceClient, action: str, user_input: str = ""):
     """Run the SDK call and return serialised results."""
     if action == "current_user":
         me = w.current_user.me()
@@ -656,5 +786,111 @@ def _execute_action(w: WorkspaceClient, action: str):
             }
             for r in repos[:25]
         ]
+
+    if action == "sql_query":
+        # Find the first available warehouse to run the query
+        warehouses = list(w.warehouses.list())
+        running = [wh for wh in warehouses if str(wh.state) == "State.RUNNING"]
+        wh = running[0] if running else (warehouses[0] if warehouses else None)
+        if not wh:
+            return {"error": "No SQL warehouse available"}
+        resp = w.statement_execution.execute_statement(
+            warehouse_id=wh.id,
+            statement="SELECT current_user() AS user, current_catalog() AS catalog, current_schema() AS schema",
+        )
+        return {
+            "warehouse": wh.name,
+            "warehouse_id": wh.id,
+            "status": str(resp.status.state) if resp.status else None,
+            "result": _serialize(resp.result) if resp.result else None,
+            "manifest": _serialize(resp.manifest) if resp.manifest else None,
+        }
+
+    if action == "list_genie_spaces":
+        resp = w.api_client.do("GET", "/api/2.0/genie/spaces")
+        if hasattr(resp, "json"):
+            resp = resp.json()
+        elif isinstance(resp, bytes):
+            resp = json.loads(resp)
+        spaces = resp.get("spaces", []) if isinstance(resp, dict) else []
+        return [
+            {
+                "space_id": s.get("space_id"),
+                "title": s.get("title"),
+                "description": s.get("description", ""),
+                "warehouse_id": s.get("warehouse_id", ""),
+            }
+            for s in spaces[:25]
+        ]
+
+    if action == "list_volumes_files":
+        files = list(w.files.list_directory_contents("/Volumes"))
+        return [
+            {
+                "path": f.path,
+                "name": f.name,
+                "is_directory": f.is_directory,
+                "file_size": f.file_size,
+            }
+            for f in files[:30]
+        ]
+
+    if action == "ask_genie":
+        question = user_input.strip() or "What tables are available?"
+        # Start a conversation
+        start_resp = w.api_client.do(
+            "POST",
+            f"/api/2.0/genie/spaces/{GENIE_SPACE_ID}/start-conversation",
+            body={"content": question},
+        )
+        conversation_id = start_resp["conversation_id"]
+        message_id = start_resp["message_id"]
+
+        # Poll until the message is complete (max 60s)
+        result = None
+        for _ in range(30):
+            msg_resp = w.api_client.do(
+                "GET",
+                f"/api/2.0/genie/spaces/{GENIE_SPACE_ID}/conversations/{conversation_id}/messages/{message_id}",
+            )
+            status = msg_resp.get("status", "")
+            if status in ("COMPLETED", "FAILED"):
+                result = msg_resp
+                break
+            time.sleep(2)
+        else:
+            return {
+                "question": question,
+                "space_id": GENIE_SPACE_ID,
+                "conversation_id": conversation_id,
+                "status": "TIMEOUT",
+                "message": "Genie did not respond within 60 seconds.",
+            }
+
+        # Extract the response
+        attachments = result.get("attachments", [])
+        query_result = None
+        text_content = None
+        for att in attachments:
+            if "query" in att:
+                query_result = att["query"]
+            if "text" in att:
+                text_content = att["text"]
+
+        # Capture error details if the query failed
+        error_info = result.get("error")
+
+        return {
+            "question": question,
+            "space_id": GENIE_SPACE_ID,
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "status": result.get("status"),
+            "error": _serialize(error_info) if error_info else None,
+            "text": text_content.get("content") if text_content else None,
+            "query": query_result.get("query") if query_result else None,
+            "query_description": query_result.get("description") if query_result else None,
+            "raw_attachments": _serialize(attachments),
+        }
 
     return {"error": "Unknown action"}

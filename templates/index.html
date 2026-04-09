@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Databricks Apps Auth Demo</title>
+    <title>App Authentication and API Demo</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -17,18 +17,21 @@
                 <path d="M18 0L35.3 10.5V31.5L18 42L0.7 31.5V10.5L18 0Z" fill="#FF3621" transform="scale(0.857)"/>
                 <path d="M15.4 8.5L7.7 13.1V22.2L15.4 26.8L23.1 22.2V13.1L15.4 8.5Z" fill="white" transform="translate(2.6, 0.5)"/>
             </svg>
-            <span class="header-title">Auth & SSO Demo</span>
+            <span class="header-title">App Authentication and API Demo</span>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
             <span class="header-badge" id="env-badge">Loading...</span>
+            <span class="header-user" id="header-user"></span>
             <button class="btn-refresh" onclick="refreshAll()" title="Refresh all data">&#8635; Refresh</button>
+            <button class="btn-login" id="btn-login" onclick="doLogin()" title="Login to Databricks">Login</button>
+            <button class="btn-logout" id="btn-logout" onclick="doLogout()" title="Logout from Databricks" style="display:none">Logout</button>
         </div>
     </header>
 
     <div class="container">
         <!-- Introduction -->
         <div class="intro">
-            <h2>Databricks Apps Authentication & SSO Demo</h2>
+            <h2>App Authentication and API Demo</h2>
             <p>
                 This app demonstrates how authentication and user identity work in Databricks Apps.
                 Explore each tab to see different aspects of the auth flow — from SSO headers to
@@ -45,7 +48,7 @@
             <button class="tab" data-tab="sdk">SDK Identity</button>
             <button class="tab" data-tab="obo">OBO Identity</button>
             <button class="tab" data-tab="comparison">SP vs OBO</button>
-            <button class="tab" data-tab="playground" style="color:var(--db-red);font-weight:600">Playground</button>
+            <button class="tab" data-tab="playground">Playground</button>
         </div>
 
         <!-- Panel: Overview -->
@@ -426,6 +429,8 @@ print(me.entitlements)   <span class="code-comment"># SP entitlements</span></di
                                     &#9654; Run
                                 </button>
                             </div>
+                        </div>
+                        <div class="control-row" id="pg-input-container" style="display:none;margin-top:8px">
                         </div>
                         <div class="control-row" style="margin-top:8px">
                             <button class="btn-run-both" onclick="runBothModes()">

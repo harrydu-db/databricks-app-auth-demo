@@ -4,9 +4,13 @@ bundle:
 resources:
   apps:
     auth-demo:
-      name: databricks-app-auth-demo
+      name: auth-demo
       source_code_path: .
-      description: "Databricks Apps Auth & SSO demo"
+      description: "App Authentication and API Demo"
+      user_api_scopes:
+        - "sql"
+        - "dashboards.genie"
+        - "files.files"
       config:
         command:
           - "python"

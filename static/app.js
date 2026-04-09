@@ -16,6 +16,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     // Load all data
+    checkLoginStatus();
     loadEnvironment();
     loadHeaders();
     loadToken();
@@ -23,6 +24,47 @@ document.addEventListener('DOMContentLoaded', () => {
     loadOboUser();
     loadComparison();
 });
+
+// --- Login / Logout ---
+async function checkLoginStatus() {
+    try {
+        const data = await fetchApi('/api/login-status');
+        const userEl = document.getElementById('header-user');
+        const loginBtn = document.getElementById('btn-login');
+        const logoutBtn = document.getElementById('btn-logout');
+
+        if (data.logged_in) {
+            userEl.textContent = data.email || data.username || '';
+            loginBtn.style.display = 'none';
+            logoutBtn.style.display = '';
+        } else {
+            userEl.textContent = '';
+            loginBtn.style.display = '';
+            logoutBtn.style.display = 'none';
+        }
+    } catch (e) {
+        console.error('Failed to check login status', e);
+    }
+}
+
+function doLogin() {
+    // Navigating to the app URL triggers the Databricks SSO proxy login flow
+    window.location.reload();
+}
+
+function doLogout() {
+    // Clear all cookies for this domain to end the proxy session,
+    // then redirect to the workspace login page so the next visit triggers fresh SSO
+    document.cookie.split(';').forEach(c => {
+        const name = c.split('=')[0].trim();
+        document.cookie = name + '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';
+    });
+    // Redirect to a fresh load — the proxy will redirect to SSO login
+    window.location.href = '/?logged_out=1';
+}
+
+window.doLogin = doLogin;
+window.doLogout = doLogout;
 
 // --- Helpers ---
 function showLoading(elementId) {
@@ -423,12 +465,13 @@ async function loadPlaygroundActions() {
         for (const [id, info] of Object.entries(pgActions)) {
             const opt = document.createElement('option');
             opt.value = id;
-            opt.textContent = `${info.label}  —  ${info.description}`;
+            const oboTag = info.obo_supported ? '' : ' [SP only]';
+            opt.textContent = `${info.label}  —  ${info.description}${oboTag}`;
             select.appendChild(opt);
         }
         // Show code preview for first action
         updateCodePreview();
-        select.addEventListener('change', updateCodePreview);
+        select.addEventListener('change', () => { updateCodePreview(); updateInputField(); });
     } catch (e) {
         console.error('Failed to load playground actions', e);
     }
@@ -442,6 +485,30 @@ function setAuthMode(mode) {
     updateCodePreview();
 }
 window.setAuthMode = setAuthMode;
+
+function updateInputField() {
+    const actionId = document.getElementById('pg-action').value;
+    const info = pgActions[actionId];
+    const container = document.getElementById('pg-input-container');
+    if (!container) return;
+
+    if (info && info.has_input) {
+        container.style.display = '';
+        container.innerHTML = `
+            <label class="control-label">${info.input_label || 'Input'}</label>
+            <input type="text" id="pg-user-input" class="control-select"
+                   placeholder="${info.input_placeholder || ''}"
+                   style="flex:1;padding:8px 12px" />`;
+    } else {
+        container.style.display = 'none';
+        container.innerHTML = '';
+    }
+}
+
+function getUserInput() {
+    const el = document.getElementById('pg-user-input');
+    return el ? el.value : '';
+}
 
 function updateCodePreview() {
     const actionId = document.getElementById('pg-action').value;
@@ -483,7 +550,8 @@ async function runPlayground() {
 
     const startTime = performance.now();
     try {
-        const data = await fetchApi(`/api/playground/run?action=${actionId}&auth_mode=${pgAuthMode}`);
+        const input = encodeURIComponent(getUserInput());
+        const data = await fetchApi(`/api/playground/run?action=${actionId}&auth_mode=${pgAuthMode}&user_input=${input}`);
         const elapsed = ((performance.now() - startTime) / 1000).toFixed(2);
         renderPlaygroundResult('pg-result-content', data, elapsed);
 
@@ -523,9 +591,10 @@ async function runBothModes() {
     const startSp = performance.now();
     const startObo = performance.now();
 
+    const input = encodeURIComponent(getUserInput());
     const [spData, oboData] = await Promise.all([
-        fetchApi(`/api/playground/run?action=${actionId}&auth_mode=sp`).catch(e => ({ success: false, error: e.message })),
-        fetchApi(`/api/playground/run?action=${actionId}&auth_mode=obo`).catch(e => ({ success: false, error: e.message })),
+        fetchApi(`/api/playground/run?action=${actionId}&auth_mode=sp&user_input=${input}`).catch(e => ({ success: false, error: e.message })),
+        fetchApi(`/api/playground/run?action=${actionId}&auth_mode=obo&user_input=${input}`).catch(e => ({ success: false, error: e.message })),
     ]);
 
     const elapsedSp = ((performance.now() - startSp) / 1000).toFixed(2);
@@ -543,6 +612,25 @@ function renderPlaygroundResult(elementId, data, elapsed) {
     const el = document.getElementById(elementId);
 
     if (!data.success) {
+        // Scope-not-available: show a friendly explanation instead of a raw error
+        if (data.error_type === 'ScopeNotAvailable' && data.obo_scope_info) {
+            const info = data.obo_scope_info;
+            el.innerHTML = `
+                <div class="note" style="border-left:3px solid var(--db-warning);background:#FFFBEB">
+                    <strong>OBO scope not available</strong>
+                    <p style="margin:8px 0 4px;font-size:13px">
+                        This action requires the <code>${info.required}</code> scope, which is not available for OBO tokens.
+                    </p>
+                    <p style="font-size:13px;margin-bottom:8px">
+                        <strong>Available OBO scopes:</strong> ${info.available_obo_scopes.map(s => `<code>${s}</code>`).join(', ')}
+                    </p>
+                    <p style="font-size:13px;color:var(--db-text-secondary)">
+                        Use <span class="tag tag-sp">SP</span> auth mode for this action instead.
+                    </p>
+                </div>`;
+            return;
+        }
+
         // Show header_user info if available alongside the error
         const headerInfo = data.header_user && data.header_user.email
             ? `<div class="note" style="margin-top:12px">
